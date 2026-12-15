@@ -43,6 +43,141 @@ describe("the URL check", () => {
   });
 });
 
+/** A sender tag put into a decoded link, `at` characters in. */
+const spliced = (href: string, at: number): string => {
+  const decoded = decodeEntities(href);
+  return `${decoded.slice(0, at)}{{ x }}${decoded.slice(at)}`;
+};
+
+// ADR-0046: a link holding a sender tag is judged with the tag stepped over.
+describe("the URL check, with a sender tag in the link", () => {
+  it.each([
+    "https://shop.com/?u={{ id }}",
+    "{{ url }}",
+    "{{ base }}/path?t=1:2",
+    "mailto:{{ email }}",
+    '{{ first_name | default: "friend" }}',
+    "{{ first_name | default: 'friend' }}",
+    '{{ url | default: "https://shop.com" }}',
+    '{{ n | default: "tel:123" }}',
+    '{{ t | date: "%H:%M" }}',
+    "{% if a and b %}x{% endif %}",
+    "{% if orders > 2 %}VIP{% endif %}",
+  ])("allows %s", (href) => {
+    expect(isSafeUrl(href)).toBe(true);
+  });
+
+  it.each([
+    "javascript:{{ x }}",
+    "java{{ x }}script:alert(1)",
+    "{{ x }}javascript:alert(1)",
+    "{{ x }}:alert(1)",
+    "ht{{ x }}tps://a",
+    "{{ x }}https://a",
+    "https{{ x }}://a",
+    '{{ url | default: "javascript:alert(1)" }}',
+    "{{ url | default: 'JaVaScRiPt:alert(1)' }}",
+    '{{ url | default: " java\tscript:alert(1)" }}',
+    '{{ url | default: "javascript&colon;alert(1)" }}',
+    '{{ url | default: "javascript&#58;alert(1)" }}',
+    '{{ a | default: "x" }}{{ b | default: "vbscript:x" }}',
+    'https://shop.com/?u={{ id | default: "javascript:x" }}',
+  ])("refuses %s", (href) => {
+    expect(isSafeUrl(href)).toBe(false);
+  });
+
+  it.each(SCRIPTABLE_LINKS)("refuses %s after a tag", (_, href) => {
+    expect(isSafeUrl(`{{ x }}${decodeEntities(href)}`)).toBe(false);
+  });
+
+  it.each(SCRIPTABLE_LINKS)("refuses %s before a tag", (_, href) => {
+    expect(isSafeUrl(`${decodeEntities(href)}{{ x }}`)).toBe(false);
+  });
+
+  it.each(SCRIPTABLE_LINKS)(
+    "refuses %s with a tag in its scheme",
+    (_, href) => {
+      expect(isSafeUrl(spliced(href, 1))).toBe(false);
+      expect(isSafeUrl(spliced(href, 2))).toBe(false);
+      expect(isSafeUrl(spliced(href, 4))).toBe(false);
+    },
+  );
+
+  it.each(SCRIPTABLE_LINKS)("refuses %s as a tag's fallback", (_, href) => {
+    const decoded = decodeEntities(href);
+
+    expect(isSafeUrl(`{{ url | default: "${decoded}" }}`)).toBe(false);
+    expect(isSafeUrl(`{{ url | default: '${decoded}' }}`)).toBe(false);
+    // As markup would hold it too: the sender writes the word into markup.
+    expect(isSafeUrl(`{{ url | default: "${href}" }}`)).toBe(false);
+    expect(isSafeUrl(`https://a.test/{{ u | default: "${decoded}" }}`)).toBe(
+      false,
+    );
+  });
+
+  it.each(SAFE_LINKS)("allows %s with a tag after it", (href) => {
+    expect(isSafeUrl(`${decodeEntities(href)}{{ id }}`)).toBe(true);
+  });
+
+  it("judges the rest of a tag after a quote that never closes", () => {
+    expect(isSafeUrl('{{ url | default: "javascript:alert(1) }}')).toBe(false);
+    expect(isSafeUrl('{{ url | default: "friend }}')).toBe(true);
+  });
+
+  it("is not thrown off by a stray or an escaped quote before a fallback", () => {
+    expect(isSafeUrl(`{{ user's | default: "javascript:alert(1)" }}`)).toBe(
+      false,
+    );
+    expect(isSafeUrl(String.raw`{{ u | default: "a\"javascript:x" }}`)).toBe(
+      false,
+    );
+  });
+
+  it("reads an opener with no closer as no tag at all", () => {
+    expect(isSafeUrl("javascript:alert(1){{ x")).toBe(false);
+    expect(isSafeUrl('{{ first_name | default: "friend"')).toBe(false);
+    expect(isSafeUrl("https://shop.com/?u={{ id")).toBe(true);
+  });
+
+  it("keeps the data image allowance outside a tag only", () => {
+    expect(isSafeUrl("data:image/png;base64,{{ bytes }}", true)).toBe(true);
+    expect(isSafeUrl("data:image/png;base64,{{ bytes }}")).toBe(false);
+    expect(isSafeUrl("data:{{ type }}image/png;base64,AAAA", true)).toBe(false);
+    expect(isSafeUrl("data:text/html,{{ x }}", true)).toBe(false);
+    expect(
+      isSafeUrl('{{ src | default: "data:image/png;base64,AAAA" }}', true),
+    ).toBe(false);
+  });
+
+  const custom = [{ open: "*|", close: "|*" }];
+
+  it("steps over tags in the syntax it is given", () => {
+    expect(isSafeUrl('*|ARCHIVE:"x"|*', false, custom)).toBe(true);
+    expect(isSafeUrl("https://shop.com/?u=*|ID|*", false, custom)).toBe(true);
+    expect(isSafeUrl("*|X|*javascript:alert(1)", false, custom)).toBe(false);
+    expect(isSafeUrl("java*|X|*script:alert(1)", false, custom)).toBe(false);
+    expect(isSafeUrl('*|URL:"javascript:alert(1)"|*', false, custom)).toBe(
+      false,
+    );
+  });
+
+  it("reads a tag of another syntax as plain text", () => {
+    expect(isSafeUrl('*|ARCHIVE:"x"|*')).toBe(false);
+    expect(isSafeUrl('{{ a | default: "friend" }}', false, custom)).toBe(false);
+  });
+
+  it("judges a URL prop with the syntax it is given", () => {
+    expect(safeUrl('*|ARCHIVE:"x"|*', custom)).toBe('*|ARCHIVE:"x"|*');
+    expect(safeUrl('*|ARCHIVE:"x"|*')).toBe("");
+  });
+
+  it("leaves a URL in CSS on the rule for a link with no tag", () => {
+    expect(
+      isSafeDeclaration("background", "url({{ a | default: 'b:c' }})"),
+    ).toBe(false);
+  });
+});
+
 describe("the entity decoder", () => {
   it.each([
     ["a named entity", "a &amp; b", "a & b"],

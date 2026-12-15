@@ -9,6 +9,7 @@ import { migrateDocument } from "../document/migrate";
 import { createRegistry } from "../document/registry";
 import { renderTree } from "./render-tree";
 import { MOBILE_ONLY_HIDING } from "../layout/responsive";
+import type { TagSyntax } from "../markup/sender-tags";
 import {
   collectDiagnostics,
   findUnregistered,
@@ -23,6 +24,12 @@ export interface RenderDocumentOptions extends ValidationSetup {
    * off to preview a Document that is still being worked on.
    */
   readonly validate?: boolean;
+  /**
+   * The sender's delimiters: what a Merge Tag looks like. Defaults to `{{ }}`
+   * and `{% %}`. A link holding a tag is judged with it, by validation and by
+   * the emit path alike (ADR-0033, ADR-0046). Give `toHtml` the same one.
+   */
+  readonly syntax?: TagSyntax;
 }
 
 /**
@@ -53,6 +60,7 @@ export function renderDocument(
       registry,
       validators: options.validators,
       severities: options.severities,
+      syntax: options.syntax,
     });
     if (hasErrors(diagnostics)) throw new DocumentValidationError(diagnostics);
   }
@@ -67,6 +75,7 @@ export function renderDocument(
     },
     mobileOnly: forMail,
     outlook: forOutlook,
+    syntax: options.syntax,
   });
 
   // A root Definition may render nothing at all, which is an empty email rather

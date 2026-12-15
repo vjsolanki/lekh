@@ -22,6 +22,7 @@ import {
   escapeText,
   isSafeUrl,
 } from "./markup-safety";
+import type { TagSyntax } from "./sender-tags";
 
 /** One piece of inline formatting applied to a run of text. */
 export type Mark =
@@ -242,10 +243,14 @@ const OPAQUE_TAGS = new Set(["script", "style", "template", "title"]);
  * are ignored, and an unsupported tag keeps its words and loses itself. A
  * value that is not a string reads as no text at all, so a Block whose prop
  * has never been set renders empty rather than throwing.
+ *
+ * `syntax` is what a sender tag looks like, for a link holding one
+ * (ADR-0046).
  */
 export function parseInlineMarkup(
   value: unknown,
   shape: TextShape = {},
+  syntax?: TagSyntax,
 ): readonly InlineNode[] {
   if (typeof value !== "string" || value === "") return [];
 
@@ -395,7 +400,7 @@ export function parseInlineMarkup(
 
     if (kind === "link") {
       const written = tag.rawAttributes.find(([name]) => name === "href");
-      const href = safeHref(written?.[1]);
+      const href = safeHref(written?.[1], syntax);
       // A link that goes nowhere safe is not a link; its words stay.
       if (href !== undefined) open.push({ kind, href });
       continue;
@@ -578,12 +583,16 @@ function serialiseRuns(merged: readonly Run[]): string {
  * arrives here and leaves as text with, at most, formatting an email client
  * renders reliably. It is also idempotent, so storing an already-sanitised
  * value changes nothing.
+ *
+ * `syntax` is what a sender tag looks like, for a link holding one
+ * (ADR-0046). It defaults to `{{ }}` and `{% %}`.
  */
 export function sanitiseInlineMarkup(
   value: unknown,
   shape: TextShape = {},
+  syntax?: TagSyntax,
 ): string {
-  return serialiseInlineMarkup(parseInlineMarkup(value, shape), shape);
+  return serialiseInlineMarkup(parseInlineMarkup(value, shape, syntax), shape);
 }
 
 /**
@@ -873,7 +882,10 @@ function closeTag(mark: Mark): string {
  * what the browser would have followed, so the check and the link can never
  * disagree.
  */
-function safeHref(written: string | undefined): string | undefined {
+function safeHref(
+  written: string | undefined,
+  syntax?: TagSyntax,
+): string | undefined {
   const href = decodeEntities(written ?? "").trim();
-  return href !== "" && isSafeUrl(href) ? href : undefined;
+  return href !== "" && isSafeUrl(href, false, syntax) ? href : undefined;
 }

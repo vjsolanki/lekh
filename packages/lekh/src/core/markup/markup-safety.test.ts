@@ -43,6 +43,51 @@ describe("a link an email may carry", () => {
   });
 });
 
+// ADR-0046: both sanitisers judge a link with its sender tags stepped over.
+describe("a link holding a sender tag", () => {
+  const kept = `{{ url | default: &quot;https://shop.com&quot; }}`;
+  const mailchimp = [{ open: "*|", close: "|*" }];
+
+  it("passes through rich text when its fallback is a web link", () => {
+    expect(sanitiseInlineMarkup(`<a href="${kept}">x</a>`)).toBe(
+      `<a href="${kept}">x</a>`,
+    );
+  });
+
+  it("passes through an HTML Block when its fallback is a web link", () => {
+    expect(sanitiseHtml(`<a href="${kept}">x</a>`, "lekh-h-x")).toBe(
+      `<a href="${kept}">x</a>`,
+    );
+  });
+
+  it.each(SCRIPTABLE_LINKS)(
+    "is dropped from both with %s as its fallback, or beside it",
+    (_, href) => {
+      for (const written of [
+        `{{ url | default: &quot;${href}&quot; }}`,
+        `{{ x }}${href}`,
+        `${href}{{ x }}`,
+      ]) {
+        expect(sanitiseInlineMarkup(`<a href="${written}">click</a>`)).toBe(
+          "click",
+        );
+        expect(sanitiseHtml(`<a href="${written}">click</a>`, "lekh-h-x")).toBe(
+          "<a>click</a>",
+        );
+      }
+    },
+  );
+
+  it("is judged with the syntax each sanitiser is given", () => {
+    const link = `<a href="*|ARCHIVE:x|*">x</a>`;
+
+    expect(sanitiseInlineMarkup(link, {}, mailchimp)).toBe(link);
+    expect(sanitiseInlineMarkup(link)).toBe("x");
+    expect(sanitiseHtml(link, "lekh-h-x", mailchimp)).toBe(link);
+    expect(sanitiseHtml(link, "lekh-h-x")).toBe("<a>x</a>");
+  });
+});
+
 /**
  * The mobile stylesheet of an email whose one text Block overrides its size.
  *

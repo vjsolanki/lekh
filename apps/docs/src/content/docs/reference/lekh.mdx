@@ -1165,12 +1165,20 @@ Pass `{ paragraphs: true }` for a prop that holds paragraphs, or they collapse
 into line breaks. Add `lists: true` for one that holds lists, or they become
 paragraphs.
 
+`sanitiseInlineMarkup(html, shape, syntax)` takes a `TagSyntax` as a third
+argument: the delimiters your sending service reads as tags. A link holding a
+tag is checked with it. It defaults to `DEFAULT_TAG_SYNTAX`. See
+[Merge tags](/reference/render/#merge-tags).
+
 ### Markup written by hand
 
 `sanitiseHtml(html, scope)` cleans markup your users wrote by hand, the way an
 `html` prop is cleaned before `render` sees it. `scope` is the class to scope
 `<style>` rules to. A value that is not a string comes back as `""`. Cleaning
 the result again changes nothing.
+
+`sanitiseHtml(html, scope, syntax)` takes the same optional `TagSyntax` as a
+third argument, for a link holding a tag.
 
 `htmlScopeOf(blockId)` is the class the library scopes a Block's `html` prop
 to: `lekh-h-` and the Block's id, escaped for CSS.

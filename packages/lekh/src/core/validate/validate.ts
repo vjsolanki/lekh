@@ -10,6 +10,7 @@ import {
 import type { Block, EmailDocument } from "../document/document";
 import { htmlDiagnostics } from "../markup/html";
 import { safeUrl } from "../markup/markup-safety";
+import type { TagSyntax } from "../markup/sender-tags";
 import { rootPropsOf } from "../document/props";
 import { overrideOf } from "../layout/responsive";
 import type { Registry } from "../document/registry";
@@ -20,6 +21,12 @@ export interface CollectDiagnosticsOptions {
   readonly registry: Registry;
   readonly validators?: readonly Validator[];
   readonly severities?: SeverityOverrides;
+  /**
+   * What a sender tag looks like, for judging a link that holds one. The
+   * render path passes the one it renders with, so a link is reported exactly
+   * when it is dropped (ADR-0033, ADR-0046).
+   */
+  readonly syntax?: TagSyntax;
 }
 
 /**
@@ -36,7 +43,7 @@ export function collectDiagnostics(
   document: EmailDocument,
   options: CollectDiagnosticsOptions,
 ): readonly Diagnostic[] {
-  const { registry, validators = [], severities = {} } = options;
+  const { registry, validators = [], severities = {}, syntax } = options;
   const context: ValidationContext = {
     getDefinition: (type) => registry.get(type),
     definitions: registry.all,
@@ -52,8 +59,8 @@ export function collectDiagnostics(
     })),
     ...missingRequiredBlocks(document, registry),
     ...wrongShapes(document, registry),
-    ...unsafeUrls(document, registry),
-    ...htmlDiagnostics(document, context),
+    ...unsafeUrls(document, registry, syntax),
+    ...htmlDiagnostics(document, context, syntax),
   ];
 
   for (const block of collectBlocks(document.root)) {
@@ -149,8 +156,8 @@ function wrongShapes(
 /**
  * Every stored `"url"` prop the render path would leave out (ADR-0033).
  *
- * Judged by `safeUrl`, the very check the render path makes, so a stored link
- * is reported exactly when it would be dropped. A Schema default is the
+ * Judged by `safeUrl`, the very check the render path makes, with the same
+ * tag syntax, so a stored link is reported exactly when it would be dropped. A Schema default is the
  * Definition's own and is not judged, the same as every other check here. A
  * value of the wrong shape is left to {@link wrongShapes}, so one bad value is
  * one finding.
@@ -158,6 +165,7 @@ function wrongShapes(
 function unsafeUrls(
   document: EmailDocument,
   registry: Registry,
+  syntax: TagSyntax | undefined,
 ): readonly Diagnostic[] {
   return propFindings(document, registry, {
     code: DiagnosticCode.urlUnsafe,
@@ -166,7 +174,7 @@ function unsafeUrls(
     isWrong: (kind, value) =>
       kind === SchemaKind.url &&
       typeof value === "string" &&
-      safeUrl(value) !== value,
+      safeUrl(value, syntax) !== value,
   });
 }
 

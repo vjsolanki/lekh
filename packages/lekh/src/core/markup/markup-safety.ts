@@ -9,6 +9,8 @@
  * a fix in one place fixes all of them.
  */
 
+import { DEFAULT_TAG_SYNTAX, findTags, type TagSyntax } from "./sender-tags";
+
 /** Schemes a link may use. Anything else can run code in a mail client. */
 const SAFE_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
 
@@ -21,20 +23,120 @@ const SAFE_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
  * before any of those, is refused: it could be a `:` in disguise.
  *
  * `allowsImage` lets a `data:image/` URL through, for an image's source.
+ *
+ * A URL holding sender tags is judged with the tags stepped over (ADR-0046).
+ * `syntax` says what a tag looks like. With no tag in it, a URL is judged as
+ * it always was.
+ *
+ * - What is outside the tags is judged as a URL of its own. If it has a
+ *   scheme, the scheme and its colon must be written whole before the first
+ *   tag, so a tag can neither finish a scheme nor stand in for one.
+ * - Every quoted word inside a tag is judged too, so a fallback of
+ *   `"javascript:…"` is refused.
+ *
+ * This is not a full guard and cannot be one (ADR-0046). A sender's language
+ * can build any string, and a link that is only a tag was always let through.
  */
-export function isSafeUrl(decoded: string, allowsImage = false): boolean {
-  let url = "";
-  for (const character of decoded) {
-    if (!isSpaceOrControl(character)) url += character.toLowerCase();
-  }
-  const head = url.split(/[/?#]/u, 1)[0] ?? "";
-  if (/&[a-z][a-z0-9]*;/u.test(head)) return false;
+export function isSafeUrl(
+  decoded: string,
+  allowsImage = false,
+  syntax: TagSyntax = DEFAULT_TAG_SYNTAX,
+): boolean {
+  const tags = findTags(decoded, syntax);
+  if (tags.length === 0) return isSafeWithoutTags(decoded, allowsImage);
 
+  let outside = "";
+  let at = 0;
+  for (const tag of tags) {
+    outside += decoded.slice(at, tag.start);
+    at = tag.end;
+  }
+  outside += decoded.slice(at);
+  if (!isSafeWithoutTags(outside, allowsImage)) return false;
+
+  // What comes before the first tag is the start of `outside`, so a scheme
+  // found in it is the same scheme. One found only in `outside` was joined up
+  // across a tag, or follows one.
+  const scheme = schemeOf(headOf(normalised(outside)));
+  if (scheme !== undefined) {
+    const before = normalised(decoded.slice(0, tags[0]?.start ?? 0));
+    if (schemeOf(headOf(before)) === undefined) return false;
+    // Stricter than the rule asks: `data:{{ x }}image/` would let the sender
+    // put any media type in front.
+    if (scheme === "data" && !before.startsWith("data:image/")) return false;
+  }
+
+  return tags.every((tag) => hasSafeLiterals(tag.inner));
+}
+
+/** A named entity as written, which may stand for any character. */
+const NAMED_ENTITY = /&[a-z][a-z0-9]*;/u;
+
+/** A URL as the check reads it: no whitespace, no controls, lower case. */
+function normalised(url: string): string {
+  let out = "";
+  for (const character of url) {
+    if (!isSpaceOrControl(character)) out += character.toLowerCase();
+  }
+  return out;
+}
+
+/** The part of a normalised URL a scheme could be in. */
+function headOf(url: string): string {
+  return url.split(/[/?#]/u, 1)[0] ?? "";
+}
+
+/** What comes before the first `:` of a head, or `undefined` with no `:`. */
+function schemeOf(head: string): string | undefined {
   const colon = head.indexOf(":");
-  if (colon === -1) return true;
-  const scheme = head.slice(0, colon);
+  return colon === -1 ? undefined : head.slice(0, colon);
+}
+
+/** The URL rule for a string with no sender tag in it. */
+function isSafeWithoutTags(decoded: string, allowsImage: boolean): boolean {
+  const url = normalised(decoded);
+  const head = headOf(url);
+  if (NAMED_ENTITY.test(head)) return false;
+
+  const scheme = schemeOf(head);
+  if (scheme === undefined) return true;
   if (SAFE_SCHEMES.has(scheme)) return true;
   return allowsImage && scheme === "data" && url.startsWith("data:image/");
+}
+
+/**
+ * Whether no quoted word inside a tag starts with a scheme off the allowlist.
+ *
+ * Every quote is read as opening a word, which runs to the next quote of its
+ * kind or to the end of the tag. That reads each word between a pair, and it
+ * also reads on from a quote that closes one. So a stray apostrophe earlier in
+ * the tag, or an escaped quote, cannot hide the word after it.
+ */
+function hasSafeLiterals(inner: string): boolean {
+  for (let at = 0; at < inner.length; at++) {
+    const quote = inner[at];
+    if (quote !== '"' && quote !== "'") continue;
+    const close = inner.indexOf(quote, at + 1);
+    const literal = inner.slice(at + 1, close === -1 ? inner.length : close);
+    if (!isSafeLiteral(literal)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a quoted word is one a sender may write into a link.
+ *
+ * The sender writes it into the markup as it stands, so a browser decodes its
+ * entities. They are decoded here first, and one that cannot be is refused as
+ * it is in a URL. Then a word that starts with a real scheme needs that scheme
+ * on the allowlist. `"%H:%M"` and `"friend"` start with none. `data:` is never
+ * allowed here, even in an image's source.
+ */
+function isSafeLiteral(literal: string): boolean {
+  const head = headOf(normalised(decodeEntities(literal)));
+  if (NAMED_ENTITY.test(head)) return false;
+  const scheme = /^([a-z][a-z0-9+.-]*):/u.exec(head)?.[1];
+  return scheme === undefined || SAFE_SCHEMES.has(scheme);
 }
 
 /** A space, or a character from the C0 controls or DEL. */
@@ -49,9 +151,13 @@ function isSpaceOrControl(character: string): boolean {
  *
  * The value is already text, not markup, so it is checked as it stands. An
  * entity in it is characters, and a browser will not decode it again.
+ *
+ * `syntax` is the sender's, for a value holding tags (ADR-0046).
  */
-export function safeUrl(value: unknown): string {
-  return typeof value === "string" && isSafeUrl(value) ? value : "";
+export function safeUrl(value: unknown, syntax?: TagSyntax): string {
+  return typeof value === "string" && isSafeUrl(value, false, syntax)
+    ? value
+    : "";
 }
 
 const NAMED_ENTITIES: Readonly<Record<string, string>> = {
@@ -159,19 +265,21 @@ export function isSafeDeclaration(property: string, value: string): boolean {
   const decoded = decodeCssEscapes(value).toLowerCase();
   if (/expression\s*\(/u.test(decoded)) return false;
 
+  // A URL in CSS is judged with no tag stepped over. CSS has quotes of its
+  // own, so a tag with a quoted word in it cannot be read out of a value.
   for (const match of decoded.matchAll(
     /url\s*\(\s*(?<url>"[^"]*"|'[^']*'|[^)]*)/gu,
   )) {
     const written = match.groups?.["url"] ?? "";
     const url = /^["']/u.test(written) ? written.slice(1, -1) : written;
-    if (!isSafeUrl(url, false)) return false;
+    if (!isSafeWithoutTags(url, false)) return false;
   }
   // `image-set(…)` and `src(…)` take a URL as a bare string, so where either
   // is used every string in the value is read as one.
   if (/(?:image-set|\bsrc)\s*\(/u.test(decoded)) {
     for (const match of decoded.matchAll(/"(?<a>[^"]*)"|'(?<b>[^']*)'/gu)) {
       const url = match.groups?.["a"] ?? match.groups?.["b"] ?? "";
-      if (!isSafeUrl(url, false)) return false;
+      if (!isSafeWithoutTags(url, false)) return false;
     }
   }
   return true;

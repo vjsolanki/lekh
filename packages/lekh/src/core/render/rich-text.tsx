@@ -18,6 +18,7 @@ import {
   type Mark,
   type TextShape,
 } from "../markup/inline-markup";
+import type { TagSyntax } from "../markup/sender-tags";
 import type { Direction } from "../document/typography";
 
 /**
@@ -85,13 +86,17 @@ export interface InlineMarkupOptions {
  * Every Block Definition with a `rich-text` prop renders it through this, so
  * the same stored string produces the same markup in a send pipeline as an
  * Author saw while writing it.
+ *
+ * `syntax` is what a sender tag looks like, for a link holding one
+ * (ADR-0046).
  */
 export function renderInlineMarkup(
   value: unknown,
   options: InlineMarkupOptions = {},
   shape: TextShape = {},
+  syntax?: TagSyntax,
 ): ReactNode {
-  const nodes = parseInlineMarkup(value, shape);
+  const nodes = parseInlineMarkup(value, shape, syntax);
   if (nodes.length === 0) return null;
   // Colour first, so it reads beside the underline it is the colour of.
   const styles: Readonly<Record<Mark["kind"], CSSProperties>> = {
@@ -262,6 +267,15 @@ const TextShapeContext = createContext<TextShape>({});
  */
 export const TextShapeProvider = TextShapeContext.Provider;
 
+const TagSyntaxContext = createContext<TagSyntax | undefined>(undefined);
+
+/**
+ * Set beside the text shape on the render path, when the Consumer gave it the
+ * sender's tag syntax. Absent, a link in the text is judged with the default
+ * syntax (ADR-0046).
+ */
+export const TagSyntaxProvider = TagSyntaxContext.Provider;
+
 /** What `RichText` needs: the Block prop holding the text, whatever is in it. */
 export interface RichTextProps extends InlineMarkupOptions {
   /** The Block's stored text. A value that is not a string draws nothing. */
@@ -286,7 +300,8 @@ export interface RichTextProps extends InlineMarkupOptions {
 export function RichText({ value, ...options }: RichTextProps): ReactNode {
   const surface = useContext(EditableRichTextContext);
   const shape = useContext(TextShapeContext);
+  const syntax = useContext(TagSyntaxContext);
   return surface
     ? surface(value, options, shape)
-    : renderInlineMarkup(value, options, shape);
+    : renderInlineMarkup(value, options, shape, syntax);
 }

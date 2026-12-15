@@ -9,6 +9,7 @@ import type { Block } from "./document";
 import { htmlScopeOf, sanitiseHtml } from "../markup/html";
 import { overrideOf, type Stage } from "../layout/responsive";
 import { safeUrl } from "../markup/markup-safety";
+import type { TagSyntax } from "../markup/sender-tags";
 
 /** What resolving a Block's props needs beyond the Block and its Definition. */
 export interface ResolveOptions {
@@ -138,7 +139,8 @@ function rootValueFor(
  * the Canvas and render clean it the same way.
  *
  * Every {@link SchemaKind.url} prop comes through as a link an email may carry,
- * or as `""` (ADR-0033), for the same reason.
+ * or as `""` (ADR-0033), for the same reason. `syntax` is what a sender tag
+ * looks like, which both that check and the cleaner read (ADR-0046).
  *
  * Everything else that resolves props — the Inspector, the Validators, a
  * Definition's own `validate` — keeps seeing the stored `none`. They are
@@ -152,6 +154,7 @@ export function renderProps(
   block: Block,
   definition: BlockDefinition | undefined,
   rootProps: Readonly<Record<string, unknown>>,
+  syntax?: TagSyntax,
 ): Record<string, unknown> {
   const resolved = resolveProps(block, definition, { rootProps });
   if (!definition) return resolved;
@@ -160,9 +163,13 @@ export function renderProps(
     if (entry.kind === SchemaKind.surface) {
       resolved[name] = surfaceColor(resolved[name]);
     } else if (entry.kind === SchemaKind.html) {
-      resolved[name] = sanitiseHtml(resolved[name], htmlScopeOf(block.id));
+      resolved[name] = sanitiseHtml(
+        resolved[name],
+        htmlScopeOf(block.id),
+        syntax,
+      );
     } else if (entry.kind === SchemaKind.url) {
-      resolved[name] = safeUrl(resolved[name]);
+      resolved[name] = safeUrl(resolved[name], syntax);
     }
   }
   return resolved;

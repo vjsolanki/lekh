@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_TAG_SYNTAX,
+  DiagnosticCode,
+  DocumentValidationError,
   findTags,
   renderDocument,
   restoreTags,
   toHtml,
   type Block,
+  type EmailDocument,
   type TagSyntax,
 } from "../../index";
 import { SCRIPTABLE_LINKS } from "../../testing/attacks";
@@ -25,9 +28,6 @@ const ROWS: readonly (readonly [stored: string, quote: string])[] = [
   ["{{ first_name | default: 'friend' }}", '"'],
   ["{% if orders > 2 %}VIP{% endif %}", '"'],
 ];
-
-/** A stored value ADR-0033 reads a scheme in: a `:` before any `/`, `?`, `#`. */
-const SCHEME_LIKE = /^[^/?#]*:/u;
 
 const text = (content: string): Block => ({
   id: "subject",
@@ -76,24 +76,13 @@ describe("a Merge Tag comes out as stored", () => {
     expect(sent(button({ label: `Hi ${stored}!` }))).toContain(`Hi ${stored}!`);
   });
 
-  it.each(ROWS.filter(([stored]) => !SCHEME_LIKE.test(stored)))(
-    "%s as a button's href",
-    (stored, quote) => {
-      expect(sent(button({ href: stored }))).toContain(
-        `href=${quote}${stored}${quote}`,
-      );
-    },
-  );
-
-  // Not `restoreTags`: the link never reaches the markup. ADR-0033 reads
-  // whatever comes before the first `:` as a scheme when no `/`, `?` or `#`
-  // comes first, so `{{ first_name | default` is a scheme off the allowlist
-  // and the href is dropped, with a `url-unsafe` error. Letting it through
-  // needs a decision, not a fix: the render path is not told the sender's
-  // syntax, and a tag's fallback can itself be a `javascript:` link (pinned
-  // below as dropped).
-  it.todo(`{{ first_name | default: "friend" }} as a button's href`);
-  it.todo(`{{ first_name | default: 'friend' }} as a button's href`);
+  // ADR-0033 judges a link with its tags stepped over (ADR-0046), so the `:`
+  // in a fallback is not read as the end of a scheme.
+  it.each(ROWS)("%s as a button's href", (stored, quote) => {
+    expect(sent(button({ href: stored }))).toContain(
+      `href=${quote}${stored}${quote}`,
+    );
+  });
 
   it.each(ROWS)("%s inside a button's href", (stored, quote) => {
     const href = `https://example.com/?name=${stored}`;
@@ -222,6 +211,82 @@ describe("an attack inside a Merge Tag stays inert", () => {
   });
 });
 
+/** A link, as text or the html Block stores it, whose tag has a fallback. */
+const link = (fallback: string): string =>
+  `<a href='{{ url | default: "${fallback}" }}'>shop</a>`;
+
+describe("a link in text or in the html Block that holds a Merge Tag", () => {
+  it("keeps a rich-text link whose tag falls back to a web link", () => {
+    expect(sent(text(link("https://shop.com")))).toContain(
+      `<a href='{{ url | default: "https://shop.com" }}'`,
+    );
+  });
+
+  it("drops a rich-text link whose tag falls back to a script link", () => {
+    const out = sent(text(link("javascript:alert(1)")));
+
+    expect(out).not.toContain("javascript:");
+    expect(out).not.toContain("{{ url");
+    expect(out).toContain("shop");
+  });
+
+  it("keeps an html Block link whose tag falls back to a web link", () => {
+    expect(sent(html(link("https://shop.com")))).toContain(
+      `<a href='{{ url | default: "https://shop.com" }}'>shop</a>`,
+    );
+  });
+
+  it("drops an html Block link whose tag falls back to a script link", () => {
+    const out = sent(html(link("javascript:alert(1)")));
+
+    expect(out).not.toContain("javascript:");
+    expect(out).toContain("<a>shop</a>");
+  });
+});
+
+/** The codes a validated render refuses with, or none when it renders. */
+function refusedWith(document: EmailDocument, syntax?: TagSyntax): string[] {
+  try {
+    renderDocument(document, { definitions, ...(syntax ? { syntax } : {}) });
+  } catch (error) {
+    if (!(error instanceof DocumentValidationError)) throw error;
+    return error.diagnostics.map((diagnostic) => diagnostic.code);
+  }
+  return [];
+}
+
+// ADR-0033: the Diagnostic and the emit path are one check, so a link is
+// reported exactly when it is dropped.
+describe("the validator and the emit path agree on a link with a tag", () => {
+  it.each([
+    ['{{ first_name | default: "friend" }}', "'"],
+    ["https://shop.com/?u={{ id }}", '"'],
+    ["mailto:{{ email }}", '"'],
+    ['{{ n | default: "tel:123" }}', "'"],
+    ['{{ t | date: "%H:%M" }}', "'"],
+  ])("%s is kept, with no Diagnostic", (href, quote) => {
+    const document = alone(button({ href }));
+
+    expect(refusedWith(document)).toEqual([]);
+    expect(unchecked(document)).toContain(`<a href=${quote}${href}${quote}`);
+  });
+
+  it.each([
+    "{{ x }}javascript:alert(1)",
+    "java{{ x }}script:alert(1)",
+    "ht{{ x }}tps://a",
+    "{{ x }}:alert(1)",
+    "{{ url | default: 'JaVaScRiPt:alert(1)' }}",
+  ])("%s is dropped, with a url-unsafe Diagnostic", (href) => {
+    const document = alone(button({ href }));
+
+    expect(refusedWith(document)).toEqual([DiagnosticCode.urlUnsafe]);
+    const out = unchecked(document);
+    expect(out).toContain('<a href=""');
+    expect(out).not.toContain("{{");
+  });
+});
+
 const MAILCHIMP: TagSyntax = [{ open: "*|", close: "|*" }];
 
 const rendered = (block: Block, syntax?: TagSyntax): string =>
@@ -265,5 +330,69 @@ describe("the pass, from the entry point", () => {
     expect(
       findTags("Hi {{ a }}", DEFAULT_TAG_SYNTAX).map((tag) => tag.inner),
     ).toEqual([" a "]);
+  });
+});
+
+/** Rendered and stringified with one syntax, validation on or off. */
+const withSyntax = (
+  block: Block,
+  syntax: TagSyntax | undefined,
+  validate = true,
+): string =>
+  toHtml(
+    renderDocument(alone(block), {
+      definitions,
+      validate,
+      ...(syntax ? { syntax } : {}),
+    }),
+    { doctype: false, ...(syntax ? { syntax } : {}) },
+  );
+
+describe("a link is judged with the sender's own syntax", () => {
+  const stored = '*|ARCHIVE:"x"|*';
+
+  it("keeps a button's href that is one of the Consumer's tags", () => {
+    expect(withSyntax(button({ href: stored }), MAILCHIMP)).toContain(
+      `<a href='${stored}'`,
+    );
+  });
+
+  it("drops the same href when the syntax is not given", () => {
+    const document = alone(button({ href: stored }));
+
+    expect(refusedWith(document)).toEqual([DiagnosticCode.urlUnsafe]);
+    expect(refusedWith(document, MAILCHIMP)).toEqual([]);
+    expect(withSyntax(button({ href: stored }), undefined, false)).toContain(
+      '<a href=""',
+    );
+  });
+
+  it("reads a default tag as plain text under another syntax", () => {
+    const document = alone(
+      button({ href: '{{ first_name | default: "friend" }}' }),
+    );
+
+    expect(refusedWith(document, MAILCHIMP)).toEqual([
+      DiagnosticCode.urlUnsafe,
+    ]);
+  });
+
+  it("still drops a script link beside one of the Consumer's tags", () => {
+    const document = alone(button({ href: "*|X|*javascript:alert(1)" }));
+
+    expect(refusedWith(document, MAILCHIMP)).toEqual([
+      DiagnosticCode.urlUnsafe,
+    ]);
+  });
+
+  it("judges a link in text and in the html Block with it too", () => {
+    const written = `<a href='${stored}'>shop</a>`;
+
+    for (const block of [text, html]) {
+      expect(withSyntax(block(written), MAILCHIMP)).toContain(
+        `<a href='${stored}'`,
+      );
+      expect(withSyntax(block(written), undefined)).not.toContain("ARCHIVE");
+    }
   });
 });

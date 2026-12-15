@@ -13,7 +13,8 @@ import {
 } from "../document/definition";
 import type { Block } from "../document/document";
 import { renderProps } from "../document/props";
-import { TextShapeProvider } from "./rich-text";
+import { TagSyntaxProvider, TextShapeProvider } from "./rich-text";
+import type { TagSyntax } from "../markup/sender-tags";
 import { collectMobileRules, mobileRenderContext } from "../layout/responsive";
 import type { MobileRules, MobileStructure } from "../layout/responsive";
 import { childrenOf } from "../document/tree";
@@ -232,6 +233,12 @@ export interface RenderPolicy {
    * changes what that Block would render to. The render path supplies none.
    */
   cache?: RenderCache;
+  /**
+   * What a sender tag looks like, for judging a link that holds one
+   * (ADR-0046). The render path passes the Consumer's. The Canvas passes none
+   * and reads the default.
+   */
+  syntax?: TagSyntax | undefined;
 }
 
 /**
@@ -258,7 +265,9 @@ export function renderTree(root: Block, policy: RenderPolicy): ReactNode {
   // against, defaults included. The Mobile Overrides resolve against the same
   // props, so an override of `start` lands on the side the inline value did.
   // The root follows nothing: it is what everything else follows.
-  const rootProps = definition ? renderProps(root, definition, {}) : {};
+  const rootProps = definition
+    ? renderProps(root, definition, {}, policy.syntax)
+    : {};
   return renderNode(
     root,
     createRecorder(
@@ -321,12 +330,15 @@ function drawNode(
   const only = (element: ReactElement): ReactElement =>
     // Inside the text shape, because the render path stringifies the element
     // here, before the shape below is wrapped round it.
-    policy.mobileOnly(withTextShape(definition, element), mobile.reveal());
+    policy.mobileOnly(
+      withTextShape(definition, element, policy.syntax),
+      mobile.reveal(),
+    );
 
   const context: BlockRenderContext<Record<string, unknown>> = {
     block,
     // The desktop values, always: mobile is a stylesheet over this same markup.
-    props: renderProps(block, definition, rootProps),
+    props: renderProps(block, definition, rootProps, policy.syntax),
     children:
       empty && policy.standIn
         ? [
@@ -355,6 +367,7 @@ function drawNode(
   return withTextShape(
     definition,
     policy.decorate?.(element, block, definition) ?? element,
+    policy.syntax,
   );
 }
 
@@ -364,16 +377,22 @@ function drawNode(
  * Every Block with rich text says what its text may hold, even when that is
  * nothing more than a line: a Block's children render inside it, and must not
  * read a parent's paragraphs as their own.
+ *
+ * The sender's tag syntax goes in beside it when the policy has one, so a link
+ * in the text is judged with the syntax a URL prop is judged with (ADR-0046).
  */
 function withTextShape<TNode extends ReactNode>(
   definition: BlockDefinition,
   node: TNode,
+  syntax: TagSyntax | undefined,
 ): TNode | ReactElement {
   return richTextPropOf(definition) === undefined
     ? node
     : createElement(
         TextShapeProvider,
         { value: textShapeOf(definition) },
-        node,
+        syntax === undefined
+          ? node
+          : createElement(TagSyntaxProvider, { value: syntax }, node),
       );
 }

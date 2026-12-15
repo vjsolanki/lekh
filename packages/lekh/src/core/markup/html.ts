@@ -36,6 +36,7 @@ import {
   isSafeDeclaration,
   isSafeUrl,
 } from "./markup-safety";
+import type { TagSyntax } from "./sender-tags";
 import { collectBlocks } from "../document/tree";
 
 /** What cleaning did, besides the markup it produced. */
@@ -63,17 +64,28 @@ export function htmlScopeOf(blockId: string): string {
  *
  * A value that is not a string is no markup at all. Cleaning clean markup
  * changes nothing.
+ *
+ * `syntax` is what a sender tag looks like, for a link holding one
+ * (ADR-0046). It defaults to `{{ }}` and `{% %}`.
  */
-export function sanitiseHtml(value: unknown, scope: string): string {
-  return cleanHtml(value, scope).html;
+export function sanitiseHtml(
+  value: unknown,
+  scope: string,
+  syntax?: TagSyntax,
+): string {
+  return cleanHtml(value, scope, syntax).html;
 }
 
 /** {@link sanitiseHtml}, with what it did. One pass, two outputs. */
-export function cleanHtml(value: unknown, scope: string): CleanedHtml {
+export function cleanHtml(
+  value: unknown,
+  scope: string,
+  syntax?: TagSyntax,
+): CleanedHtml {
   if (typeof value !== "string" || value === "") {
     return { html: "", report: NOTHING_TO_REPORT };
   }
-  return new Cleaner(scope).clean(tokenise(value));
+  return new Cleaner(scope, syntax).clean(tokenise(value));
 }
 
 const NOTHING_TO_REPORT: HtmlReport = {
@@ -87,11 +99,13 @@ const NOTHING_TO_REPORT: HtmlReport = {
  * written.
  *
  * Severity `warning` only. Render never refuses over cleaned markup
- * (ADR-0028).
+ * (ADR-0028). `syntax` is the one render cleans with, so a link is reported
+ * as removed exactly when it will be.
  */
 export function htmlDiagnostics(
   document: EmailDocument,
   context: ValidationContext,
+  syntax?: TagSyntax,
 ): readonly Diagnostic[] {
   const found: Diagnostic[] = [];
   for (const block of collectBlocks(document.root)) {
@@ -101,7 +115,11 @@ export function htmlDiagnostics(
     for (const [name, entry] of Object.entries(definition.schema)) {
       if (entry.kind !== SchemaKind.html) continue;
       // Only the report is read, and it is the same whatever the scope.
-      const { report } = cleanHtml(block.props[name], htmlScopeOf(block.id));
+      const { report } = cleanHtml(
+        block.props[name],
+        htmlScopeOf(block.id),
+        syntax,
+      );
       const warn = (code: string, message: string): void => {
         found.push({
           code,
@@ -317,12 +335,14 @@ function rawTextEnd(value: string, name: string, from: number): number {
 
 class Cleaner {
   private readonly scope: string;
+  private readonly syntax: TagSyntax | undefined;
   private removed = false;
   private unbalanced = false;
   private readonly open = new Map<string, number>();
 
-  constructor(scope: string) {
+  constructor(scope: string, syntax: TagSyntax | undefined) {
     this.scope = cssClass(scope);
+    this.syntax = syntax;
   }
 
   clean(all: readonly Token[]): CleanedHtml {
@@ -442,7 +462,9 @@ class Cleaner {
     }
     if (URL_ATTRIBUTES.has(name)) {
       const allowsImage = name === "src" && tag === "img";
-      if (!isSafeUrl(decodeEntities(raw), allowsImage)) return undefined;
+      if (!isSafeUrl(decodeEntities(raw), allowsImage, this.syntax)) {
+        return undefined;
+      }
     }
     // The value as written, so an entity this module does not know reaches
     // the browser unchanged.

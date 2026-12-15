@@ -44,12 +44,15 @@ saved.
 
 ### Options
 
-| Option        | Type                | Default | What it does                                                    |
-| ------------- | ------------------- | ------- | --------------------------------------------------------------- |
-| `definitions` | `BlockDefinition[]` | —       | Required. How each type of Block draws itself.                  |
-| `validate`    | `boolean`           | `true`  | Check the Document first, and throw if anything is wrong.       |
-| `validators`  | `Validator[]`       | `[]`    | Extra checks of your own, on top of the built-in ones.          |
-| `severities`  | `SeverityOverrides` | `{}`    | Promote a warning to an error, or demote an error, by its code. |
+| Option        | Type                | Default              | What it does                                                    |
+| ------------- | ------------------- | -------------------- | --------------------------------------------------------------- |
+| `definitions` | `BlockDefinition[]` | —                    | Required. How each type of Block draws itself.                  |
+| `validate`    | `boolean`           | `true`               | Check the Document first, and throw if anything is wrong.       |
+| `validators`  | `Validator[]`       | `[]`                 | Extra checks of your own, on top of the built-in ones.          |
+| `severities`  | `SeverityOverrides` | `{}`                 | Promote a warning to an error, or demote an error, by its code. |
+| `syntax`      | `TagSyntax`         | `DEFAULT_TAG_SYNTAX` | The delimiters your sending service reads as tags.              |
+
+Pass the same `syntax` to `toHtml`. See [Merge tags](#merge-tags).
 
 ### Throws
 
@@ -121,6 +124,13 @@ A tag left escaped does not work, but it can never become markup.
 An attribute holding a tag with a double quote is written with single quotes:
 `href='{{ url | default: "/" }}'`. Tags inside `<style>`, `<script>`,
 `<title>`, ordinary comments and unquoted attributes are left as they are.
+
+A link holding a tag is checked with the tag stepped over. What is outside the
+tag must be a link an email may carry, and its scheme must be written whole
+before the first tag: `https://shop.com/?u={{ id }}` and `{{ url }}` pass, and
+`{{ x }}javascript:alert(1)` is dropped. A quoted word inside a tag is checked
+too, so `{{ url | default: "javascript:alert(1)" }}` is dropped. This cannot
+catch everything, because your sending service can build any link from a tag.
 
 ### restoreTags
 
