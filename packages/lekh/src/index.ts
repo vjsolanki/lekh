@@ -73,6 +73,21 @@ export { sanitiseInlineMarkup } from "./core/markup/inline-markup";
 export { htmlScopeOf, sanitiseHtml } from "./core/markup/html";
 export type { TextShape } from "./core/markup/inline-markup";
 
+/**
+ * The sender's tags (ADR-0046). `toHtml` runs `restoreTags` itself. A Consumer
+ * with their own stringifier calls it on the string they made.
+ */
+export {
+  DEFAULT_TAG_SYNTAX,
+  findTags,
+  restoreTags,
+} from "./core/markup/sender-tags";
+export type {
+  FoundTag,
+  TagDelimiters,
+  TagSyntax,
+} from "./core/markup/sender-tags";
+
 export type { Block, EmailDocument } from "./core/document/document";
 
 export { DiagnosticCode } from "./core/validate/diagnostic";
