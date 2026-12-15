@@ -5,7 +5,9 @@ import { Canvas, EditorProvider, type TextToolbarProps } from "./canvas";
 import {
   createEditor,
   defineBlock,
+  renderDocument,
   RichText,
+  toHtml,
   type BlockDefinition,
   type Editor,
 } from "./index";
@@ -915,6 +917,110 @@ describe("the Tiptap Text Engine, in text that holds lists", () => {
     });
     expect(contentOf(mounted)).toBe("<ul><li>One</li></ul>");
   });
+});
+
+// #1 and ADR-0046: a Merge Tag is the sender's text, typed like any other.
+//
+// The markup checks are on the raw string. A DOM parser decodes entities, so it
+// would show a tag as typed whether or not it was escaped on the way out.
+describe("the Tiptap Text Engine, with a Merge Tag typed into the text", () => {
+  /** The five stored values of #1: as an Author types one, and as it is stored. */
+  const ROWS: readonly (readonly [typed: string, stored: string])[] = [
+    ["{{ first_name }}", "{{ first_name }}"],
+    ["{% if a and b %}x{% endif %}", "{% if a and b %}x{% endif %}"],
+    [
+      '{{ first_name | default: "friend" }}',
+      '{{ first_name | default: "friend" }}',
+    ],
+    [
+      "{{ first_name | default: 'friend' }}",
+      "{{ first_name | default: 'friend' }}",
+    ],
+    // The one row the stored text differs in: inline markup writes `>` as an
+    // entity, and the render path reads it back before the tag goes out.
+    [
+      "{% if orders > 2 %}VIP{% endif %}",
+      "{% if orders &gt; 2 %}VIP{% endif %}",
+    ],
+  ];
+
+  /**
+   * Type after the stored text and wait for the store. One key at a time, each
+   * left to land, so an input rule sees every keystroke an Author's would show
+   * it.
+   */
+  async function typeKeys(
+    mounted: Mounted,
+    typed: string,
+    expected: string,
+  ): Promise<void> {
+    caretAtEnd(mounted);
+    for (const key of typed) {
+      typeHere(mounted, key);
+      await settle();
+    }
+    await vi.waitFor(() => {
+      expect(contentOf(mounted)).toBe(expected);
+    });
+  }
+
+  /** The Document as it stands, through the public render path. */
+  const sent = (mounted: Mounted): string =>
+    toHtml(renderDocument(mounted.editor.getDocument(), { definitions }), {
+      doctype: false,
+    });
+
+  it.each(ROWS)("stores %s and sends it as typed", async (typed, stored) => {
+    const mounted = await mountEditor("Hi");
+
+    await typeKeys(mounted, ` ${typed}!`, `Hi ${stored}!`);
+
+    expect(sent(mounted)).toContain(`Hi ${typed}!`);
+  });
+
+  it("shows a tag with quotes on the Canvas as it was typed", async () => {
+    const typed = '{{ first_name | default: "friend" }}';
+    const mounted = await mountEditor("Hi");
+
+    await typeKeys(mounted, ` ${typed}`, `Hi ${typed}`);
+
+    expect(mounted.editable.textContent).toBe(`Hi ${typed}`);
+  });
+
+  it("keeps markup typed beside a tag as text", async () => {
+    const mounted = await mountEditor("Hi");
+
+    await typeKeys(
+      mounted,
+      " <script>alert(1)</script> {{ a }}",
+      "Hi &lt;script&gt;alert(1)&lt;/script&gt; {{ a }}",
+    );
+
+    const html = sent(mounted);
+    expect(html).not.toMatch(/<script/iu);
+    expect(html).toContain("Hi &lt;script&gt;alert(1)&lt;/script&gt; {{ a }}");
+  });
+
+  it("escapes a tag that holds markup rather than sending it", async () => {
+    const mounted = await mountEditor("Hi");
+
+    await typeKeys(
+      mounted,
+      " {{ <img src=x onerror=alert(1)> }}",
+      "Hi {{ &lt;img src=x onerror=alert(1)&gt; }}",
+    );
+
+    const html = sent(mounted);
+    expect(html).not.toMatch(/<img/iu);
+    expect(html).toContain("Hi {{ &lt;img src=x onerror=alert(1)&gt; }}");
+  });
+
+  // Typed a key at a time, `{{ _a_ }}` is stored as `{{ <em>a</em> }}`, and
+  // `**a**` and `~~a~~` go the same way: the engine's formatting shortcuts do
+  // not know they are inside a tag. None of the five rows of #1 holds one.
+  // Whether a shortcut is off between the sender's delimiters, or the tag
+  // becomes one unit the rules cannot reach (ADR-0046), is still to be decided.
+  it.todo("leaves a formatting shortcut typed inside a tag as typed");
 });
 
 /** A keystroke aimed at an element inside the frame, the way an Author makes one. */
