@@ -21,6 +21,8 @@ a Server Component, and your bundler leaves the editor out.
 import { renderDocument, toHtml } from "lekh-editor";
 ```
 
+`restoreTags`, `findTags` and `DEFAULT_TAG_SYNTAX` come from the same place.
+
 <Code code={basic} lang="tsx" title="render-to-html.tsx" />
 
 ## renderDocument
@@ -84,12 +86,102 @@ clients get plain HTML.
 
 ### Options
 
-| Option    | Type      | Default | What it does                                    |
-| --------- | --------- | ------- | ----------------------------------------------- |
-| `doctype` | `boolean` | `true`  | Add the XHTML doctype that mail clients expect. |
+| Option    | Type        | Default              | What it does                                       |
+| --------- | ----------- | -------------------- | -------------------------------------------------- |
+| `doctype` | `boolean`   | `true`               | Add the XHTML doctype that mail clients expect.    |
+| `syntax`  | `TagSyntax` | `DEFAULT_TAG_SYNTAX` | The delimiters your sending service reads as tags. |
 
 Keep `doctype: true` for anything you send. Turn it off when you are putting
 the markup inside a page you already control, such as a preview pane.
+
+`toHtml` also puts merge tags back as stored. See [Merge tags](#merge-tags).
+
+### Throws
+
+`Error` when a pair in `syntax` has an empty `open` or `close`.
+
+## Merge tags
+
+A merge tag is text your sending service fills in for each recipient, such as
+`{{ first_name | default: "friend" }}`. The Document stores it as your users
+typed it.
+
+React escapes quotes and angle brackets when it writes a string. The tag above
+would reach your sending service with `&quot;` in it, and fail. So `toHtml`
+puts the inside of each tag back as stored. You do nothing.
+
+A tag stays escaped when putting it back could change the markup around it:
+
+- It holds a `<` that could start markup, such as `<b`.
+- It sits in an attribute, and the tags in that attribute hold both `"` and `'`.
+- It was never closed. An opener with no closer is not a tag.
+
+A tag left escaped does not work, but it can never become markup.
+
+An attribute holding a tag with a double quote is written with single quotes:
+`href='{{ url | default: "/" }}'`. Tags inside `<style>`, `<script>`,
+`<title>`, ordinary comments and unquoted attributes are left as they are.
+
+### restoreTags
+
+```ts
+function restoreTags(html: string, syntax?: TagSyntax): string;
+```
+
+Does the same work on a string you made. Call it when you turn the element
+into HTML with your own stringifier, because `toHtml` is not there to do it.
+
+```ts
+const html = restoreTags(renderToStaticMarkup(element));
+```
+
+Running it twice changes nothing more.
+
+Throws an `Error` when a pair in `syntax` has an empty `open` or `close`.
+
+### findTags
+
+```ts
+function findTags(text: string, syntax?: TagSyntax): readonly FoundTag[];
+```
+
+Lists every tag in a plain string, in order. The earliest opener wins, and its
+closer is the first one after it. Tags do not nest or overlap.
+
+Throws an `Error` when a pair in `syntax` has an empty `open` or `close`.
+
+#### FoundTag
+
+| Property | Type     | What it is                                    |
+| -------- | -------- | --------------------------------------------- |
+| `start`  | `number` | Index of the opener's first character.        |
+| `end`    | `number` | Index just past the closer.                   |
+| `open`   | `string` | The opener that matched.                      |
+| `close`  | `string` | The closer that matched.                      |
+| `inner`  | `string` | The text between opener and closer, as found. |
+
+### TagSyntax
+
+```ts
+type TagSyntax = readonly TagDelimiters[];
+```
+
+Every pair of delimiters your sending service reads. A `TagDelimiters` is one
+pair:
+
+| Property | Type     | What it is         |
+| -------- | -------- | ------------------ |
+| `open`   | `string` | What starts a tag. |
+| `close`  | `string` | What ends the tag. |
+
+`DEFAULT_TAG_SYNTAX` is `{{ }}` and `{% %}`. Pass `syntax` when your service
+reads something else, such as `*|FNAME|*`:
+
+```ts
+const html = toHtml(element, { syntax: [{ open: "*|", close: "|*" }] });
+```
+
+`syntax` replaces the default pairs. List them again if you need both.
 
 ## clipCheck
 
