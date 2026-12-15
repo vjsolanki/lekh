@@ -277,4 +277,96 @@ describe("plainTextOf", () => {
       plainTextOf("<table><tr><td>Left</td><td>Right</td></tr></table>"),
     ).toBe("Left\n\nRight");
   });
+
+  it.each([
+    {
+      name: "a raw < inside a tag",
+      html: "<p>{% if orders < 2 %}VIP{% endif %}</p><p>Bye</p>",
+      text: "{% if orders < 2 %}VIP{% endif %}\n\nBye",
+    },
+    {
+      name: "a raw > inside a tag",
+      html: "<p>{% if orders > 2 %}VIP{% endif %} <b>now</b></p>",
+      text: "{% if orders > 2 %}VIP{% endif %} now",
+    },
+    {
+      name: "a < and a > in two tags",
+      html: "<p>{% if a < 2 %}few{% elsif a > 9 %}many{% endif %}</p>",
+      text: "{% if a < 2 %}few{% elsif a > 9 %}many{% endif %}",
+    },
+    {
+      name: "double quotes in a tag",
+      html: '<p>Hi {{ first_name | default: "friend" }}!</p>',
+      text: 'Hi {{ first_name | default: "friend" }}!',
+    },
+    {
+      name: "single quotes in a tag",
+      html: "<p>Hi {{ first_name | default: 'friend' }}!</p>",
+      text: "Hi {{ first_name | default: 'friend' }}!",
+    },
+    {
+      name: "the spacing inside a tag",
+      html: "<p>a  b {{  x   |  y  }}</p>",
+      text: "a b {{  x   |  y  }}",
+    },
+    {
+      name: "a tag in a single-quoted href",
+      html: `<a href='{{ url | default: "https://x.example/?a=1&b=2" }}'>Shop</a>`,
+      text: 'Shop ({{ url | default: "https://x.example/?a=1&b=2" }})',
+    },
+    {
+      name: "a tag in a double-quoted href",
+      html: `<a href="https://x.example/{{ path | default: 'a>b' }}">Shop</a>`,
+      text: "Shop (https://x.example/{{ path | default: 'a>b' }})",
+    },
+    {
+      name: "a link whose words are the tag it goes to",
+      html: '<a href="{{ url }}">{{ url }}</a>',
+      text: "{{ url }}",
+    },
+    {
+      name: "a tag in another attribute, dropped with the element",
+      html: `<p><img alt='{{ alt | default: "a > b" }}' src="x.png">After</p>`,
+      text: "After",
+    },
+    {
+      name: "a tag in a style, a comment and the head, dropped with them",
+      html:
+        "<head><title>{{ subject }}</title></head>" +
+        "<style>{% if dark %}p{color:#fff}{% endif %}</style>" +
+        "<!-- {% if a > b %} --><p>Kept {{ name }}</p>",
+      text: "Kept {{ name }}",
+    },
+    {
+      name: "a tag still escaped, read like the text around it",
+      html: "<p>{{ name | default: &quot;a &amp; b&quot; }} &amp; {% if n &lt; 2 %}</p>",
+      text: '{{ name | default: "a & b" }} & {% if n < 2 %}',
+    },
+    {
+      name: "an entity the Author typed inside a raw tag",
+      html: '<p>{{ name | default: "&nbsp;" }}&nbsp;x</p>',
+      text: '{{ name | default: "&nbsp;" }} x',
+    },
+    {
+      name: "an opener with no closer, which is not a tag",
+      html: "<p>{{ open <b>bold</b></p>",
+      text: "{{ open bold",
+    },
+  ])("shows $name as written", ({ html, text }) => {
+    expect(plainTextOf(html)).toBe(text);
+  });
+
+  it("reads the delimiters it is given", () => {
+    expect(
+      plainTextOf("<p>Hi *|FNAME|* *|IF:A<B|*<b>!</b></p>", {
+        syntax: [{ open: "*|", close: "|*" }],
+      }),
+    ).toBe("Hi *|FNAME|* *|IF:A<B|*!");
+  });
+
+  it("leaves text that looks like a slot alone", () => {
+    expect(
+      plainTextOf("<p>\uE0000\uE001 {{ a }} \uE000\uE0001\uE001</p>"),
+    ).toBe("\uE0000\uE001 {{ a }} \uE000\uE0001\uE001");
+  });
 });
